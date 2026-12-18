@@ -42,3 +42,7 @@ Cache/junk cleaning, duplicate finders, malware scanners, "speed up your Mac" pu
 ## License
 
 [MIT](LICENSE)
+
+## Project handbook
+
+[Product overview, architecture, and research](docs/banish-handbook.md)
