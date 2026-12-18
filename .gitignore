@@ -1,0 +1,7 @@
+# Swift
+.build/
+.swiftpm/
+dist/
+
+# macOS
+.DS_Store
