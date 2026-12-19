@@ -190,6 +190,20 @@ struct ApplicationIcon: View {
     }
 }
 
+struct FileIcon: View {
+    let url: URL
+    var size: CGFloat = 34
+
+    var body: some View {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 struct Notice: View {
     let title: String
     let message: String

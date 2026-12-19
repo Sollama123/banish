@@ -29,6 +29,27 @@ public enum Matcher {
             return nil
         }
 
+        if category == .launchAgents {
+            if filename == bundleID + ".plist" {
+                return Match(
+                    confidence: .high,
+                    eligibility: .manual,
+                    reason: "Exact bundle identifier match. Banish stops this background agent before moving its plist."
+                )
+            }
+
+            if filename.hasPrefix(bundleID + "."),
+               filename.hasSuffix(".plist") {
+                return Match(
+                    confidence: .likely,
+                    eligibility: .manual,
+                    reason: "The name starts with the app's bundle identifier. Verify this background agent belongs to the app."
+                )
+            }
+
+            return nil
+        }
+
         let expected: String
 
         switch category {
@@ -60,6 +81,16 @@ public enum Matcher {
                 reason: lowRisk.contains(category)
                     ? "Exact bundle identifier match."
                     : "Exact identifier match. May contain personal data or settings."
+            )
+        }
+
+        if category == .preferences,
+           filename.hasPrefix(bundleID + "."),
+           filename.hasSuffix(".plist") {
+            return Match(
+                confidence: .likely,
+                eligibility: .manual,
+                reason: "The app's bundle identifier prefixes this preference file (ByHost or helper). Review before selecting."
             )
         }
 

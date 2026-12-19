@@ -247,6 +247,154 @@ public actor OperationCoordinator {
             }
 
             do {
+                if candidate.category == .launchAgents {
+                    bootOutLaunchAgent(
+                        at: candidate.url,
+                        bundleID: candidate.bundleID
+                    )
+                }
+
+                let destination = try trashService.trash(candidate.url)
+
+                entries[0].items[index].trashed = destination
+
+                let resultingIdentity =
+                    try FileSafety.identity(destination)
+
+                guard resultingIdentity.sameObject(
+                    as: candidate.identity
+                ) else {
+                    throw BanishError.changed
+                }
+
+                entries[0].items[index].outcome = .moved
+                entries[0].items[index].message =
+                    "Moved to Trash."
+            } catch {
+                let original = try? FileSafety.identity(candidate.url)
+
+                if original == candidate.identity {
+                    entries[0].items[index].outcome = .failed
+                    entries[0].items[index].message =
+                        "macOS could not move this item to Trash."
+                } else {
+                    entries[0].items[index].outcome = .unresolved
+                    entries[0].items[index].message =
+                        "The move could not be verified. Inspect Trash manually."
+                }
+            }
+
+            // Do not begin another move if history persistence fails.
+            try save()
+        }
+
+        return entries[0]
+    }
+
+    /// Stops a launch agent loaded in the user's GUI session. Never uses `disable`, never
+    /// touches Apple labels, and ignores failure: the plist still moves to Trash.
+    private func bootOutLaunchAgent(at url: URL, bundleID: String) {
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: data,
+                  options: [],
+                  format: nil
+              ) as? [String: Any],
+              let label = plist["Label"] as? String,
+              !label.isEmpty,
+              label.count <= 200,
+              !label.lowercased().hasPrefix("com.apple."),
+              label == bundleID || label.hasPrefix(bundleID + "."),
+              label.allSatisfy({
+                  $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_"
+              }) else {
+            return
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["bootout", "gui/\(getuid())/\(label)"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            // Best effort only.
+        }
+    }
+
+    public func executeCleanup(
+        title: String,
+        candidates: [Candidate],
+        selection: Set<String>
+    ) async throws -> HistoryEntry {
+        guard !busy else {
+            throw BanishError.unavailable(
+                "Another operation is in progress."
+            )
+        }
+
+        busy = true
+        defer { busy = false }
+
+        try loadIfNeeded()
+
+        let cleanup = CleanupPolicy(policy: policy)
+        let plan = RemovalPlanner.make(
+            candidates: candidates,
+            selection: selection
+        )
+        let reviewed = Dictionary(
+            candidates.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        guard !plan.isEmpty,
+              plan.count == selection.count,
+              plan.allSatisfy({
+                  let original = reviewed[$0.id]
+                  return original?.source != .uninstaller &&
+                      original?.source != nil &&
+                      $0.eligibility == .manual
+              }) else {
+            throw BanishError.unsafe(
+                "The removal selection is invalid."
+            )
+        }
+
+        let entry = HistoryEntry(
+            id: UUID(),
+            appName: title,
+            date: Date(),
+            items: plan.map { HistoryItem(candidate: $0) }
+        )
+
+        entries.insert(entry, at: 0)
+
+        do {
+            try save()
+        } catch {
+            entries.removeFirst()
+            throw error
+        }
+
+        for index in plan.indices {
+            let candidate = plan[index]
+
+            do {
+                try cleanup.validate(candidate)
+            } catch {
+                entries[0].items[index].outcome = .failed
+                entries[0].items[index].message =
+                    error.localizedDescription
+
+                try save()
+                continue
+            }
+
+            do {
                 let destination = try trashService.trash(candidate.url)
 
                 entries[0].items[index].trashed = destination
@@ -316,11 +464,20 @@ public actor OperationCoordinator {
         }
 
         do {
-            let root = try policy.authorizedRoot(
-                for: record.original,
-                category: record.category,
-                bundleID: record.bundleID
-            )
+            let root: URL
+
+            if (record.source ?? .uninstaller) == .uninstaller {
+                root = try policy.authorizedRoot(
+                    for: record.original,
+                    category: record.category,
+                    bundleID: record.bundleID
+                )
+            } else {
+                root = try CleanupPolicy(policy: policy).authorizedRoot(
+                    for: record.original,
+                    category: record.category
+                )
+            }
 
             try FileSafety.verifyAncestors(of: record.original)
             try FileSafety.verifyAncestors(of: trashed)

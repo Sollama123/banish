@@ -2,6 +2,18 @@ import Foundation
 import Darwin
 
 public enum FileSafety {
+    /// Absolute, no `.`/`..` components and no empty components. Unlike
+    /// `standardizedFileURL`, this never rewrites `/private/var` to `/var`
+    /// (which would hide the `/var` symlink from `verifyAncestors`).
+    public static func isCanonicalPath(_ url: URL) -> Bool {
+        guard url.isFileURL, url.path.hasPrefix("/") else { return false }
+
+        let components = url.pathComponents
+        return !components.contains(".") &&
+            !components.contains("..") &&
+            !url.path.contains("//")
+    }
+
     public static func identity(_ url: URL) throws -> FileIdentity {
         guard url.isFileURL else {
             throw BanishError.unsafe("Not a local filesystem URL.")
@@ -49,8 +61,7 @@ public enum FileSafety {
     public static func verifyAncestors(
         of url: URL
     ) throws {
-        guard url.isFileURL,
-              url.path == url.standardizedFileURL.path else {
+        guard isCanonicalPath(url) else {
             throw BanishError.unsafe("Invalid filesystem path.")
         }
 
@@ -103,7 +114,7 @@ public struct PathPolicy: Sendable {
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
         applicationRoots: [URL]? = nil
     ) {
-        self.home = home.standardizedFileURL
+        self.home = home
         self.applicationRoots = applicationRoots ?? [
             URL(fileURLWithPath: "/Applications"),
             home.appendingPathComponent("Applications")
@@ -118,13 +129,15 @@ public struct PathPolicy: Sendable {
         [
             (.cache, library.appendingPathComponent("Caches")),
             (.preferences, library.appendingPathComponent("Preferences")),
+            (.preferences, library.appendingPathComponent("Preferences").appendingPathComponent("ByHost")),
             (.logs, library.appendingPathComponent("Logs")),
             (.support, library.appendingPathComponent("Application Support")),
             (.containers, library.appendingPathComponent("Containers")),
             (.groups, library.appendingPathComponent("Group Containers")),
             (.savedState, library.appendingPathComponent("Saved Application State")),
             (.web, library.appendingPathComponent("HTTPStorages")),
-            (.web, library.appendingPathComponent("WebKit"))
+            (.web, library.appendingPathComponent("WebKit")),
+            (.launchAgents, library.appendingPathComponent("LaunchAgents"))
         ]
     }
 
@@ -150,8 +163,7 @@ public struct PathPolicy: Sendable {
         bundleID: String
     ) throws -> URL {
         guard permittedBundleID(bundleID),
-              url.isFileURL,
-              url.path == url.standardizedFileURL.path else {
+              FileSafety.isCanonicalPath(url) else {
             throw BanishError.unsafe(
                 "Protected or unsupported application identity."
             )
