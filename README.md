@@ -27,8 +27,26 @@ Banish is the free, open-source answer, built around the thing the category neve
   and `/Applications/Utilities`; search by name or bundle ID, sort by size or name. Apple and
   system apps are listed as protected and cannot be selected.
 - **Footprint scan per app** — the bundle plus an explicit `~/Library` allowlist: Application
-  Support, Caches, Preferences, Logs, Containers, Group Containers, Saved Application State,
-  HTTPStorages, WebKit. Unreadable categories are reported as partial coverage, never as empty.
+  Support, Caches, Preferences (including ByHost), Logs, Containers, Group Containers, Saved
+  Application State, HTTPStorages, WebKit and Launch Agents. Unreadable categories are reported
+  as partial coverage, never as empty.
+- **Launch agents** — plists in `~/Library/LaunchAgents` that match the app's bundle ID (exact or
+  bundle-ID prefix) are offered for manual review. Before moving one, Banish stops it with
+  `launchctl bootout gui/$UID/<label>`; it never runs `disable`, never touches `com.apple.*`
+  labels and never fails the move if `launchctl` refuses.
+- **Storage** — read-mostly disk explorer with size ranking, drill-down, breadcrumb and
+  inspector. Sizes are visible anywhere inside the home folder except Documents, Desktop,
+  Downloads, Keychains, `.Trash` and system locations; only a single explicit item that sits
+  directly in an approved cleanup folder (Caches, Logs, Preferences, Saved Application State,
+  Application Support, HTTPStorages, WebKit) can be moved to Trash.
+- **Junk Cleanup** — immediate children of `~/Library/Caches` and `~/Library/Logs` only. Nothing
+  is preselected, caches/logs of running apps are blocked, `com.apple.*` and Banish's own data
+  are skipped, and Downloads is never enumerated.
+- **Possible Leftovers** — identifier-shaped items in the `~/Library` allowlist that match no
+  installed app. Removal is offered only when Banish's own uninstall history recorded removing
+  that exact bundle ID, the installed-app inventory was complete, and the item is inside a
+  cleanup root. Unknown identifiers are shown as blocked evidence only; Containers and Group
+  Containers are never candidates.
 - **Reason for everything** — every candidate shows its path, estimated size, a confidence tag
   and *why* it matched. Only the app bundle and exact bundle-ID caches/logs are ticked by
   default; anything that could hold personal data stays unticked.
@@ -43,9 +61,8 @@ Banish is the free, open-source answer, built around the thing the category neve
 - **Honest permissions** — Banish works without Full Disk Access; when access fails it says so
   and offers a deep link to the Full Disk Access pane.
 
-Explicitly outside v0.1: orphan scanning, batch uninstall, Trash watcher, LaunchAgent unloading,
-privileged helpers, junk/cache cleaning, duplicates, malware scanning, "speed up your Mac", app
-updaters.
+Explicitly outside v0.1: batch uninstall, Trash watcher, vendor-folder detection, privileged
+helpers, duplicates, malware scanning, "speed up your Mac", app updaters.
 
 ## Build and run
 
@@ -73,6 +90,7 @@ Banish/
 │   │   ├── FileSafety.swift        # identity, ancestor, path policy, allowlist
 │   │   ├── Discovery.swift         # app inventory, Info.plist metadata, sizes
 │   │   ├── Scanner.swift           # matching rules, footprint scan, removal planner
+│   │   ├── Cleanup.swift           # CleanupPolicy + Storage/Junk/Orphan scanners
 │   │   └── Operations.swift        # Trash + durable history + Put Back coordinator
 │   └── Banish/                     # SwiftUI app
 │       ├── BanishApp.swift         # window, sidebar, commands
@@ -80,6 +98,7 @@ Banish/
 │       ├── Design.swift            # brand, surfaces, tags, loading state
 │       ├── ApplicationsView.swift  # app browser
 │       ├── ReviewView.swift        # footprint review + confirmation sheet
+│       ├── CleanupViews.swift      # Storage, Junk Cleanup, Possible Leftovers
 │       └── HistorySettings.swift   # history, Put Back, settings, report
 ├── Tests/BanishCoreTests/          # Swift Testing fixtures (temp dirs only)
 ├── Resources/Info.plist
@@ -93,8 +112,12 @@ Banish/
 
 - Scanning and review are read-only; nothing moves until an explicit confirmation.
 - Ownership confidence and removal eligibility are separate decisions.
-- Every filesystem change goes through `PathPolicy.validate` and `FileSafety` — the same
-  policy layer regardless of which screen initiates it.
+- Every uninstaller move goes through `PathPolicy.validate`; every cleanup move (Storage, Junk,
+  Leftovers) goes through `CleanupPolicy.validate` right before Trash. Both share `FileSafety`
+  identity checks, and a directory cleanup is refused if its subtree contains a symlink, a
+  special file or another volume.
+- Read authorization and Trash authorization are separate: Storage can measure a folder it is
+  not allowed to modify, and the inspector says so.
 - No permanent deletion, no silent permission failure, no automatic retries of unresolved
   operations, no telemetry or networking.
 - A crash or failure mid-move leaves that item marked **unresolved** in History instead of

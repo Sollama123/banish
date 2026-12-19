@@ -29,6 +29,21 @@ struct BanishApp: App {
                 }
                 .keyboardShortcut("2", modifiers: .command)
 
+                Button("Storage") {
+                    model.destination = .storage
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("Junk Cleanup") {
+                    model.destination = .junk
+                }
+                .keyboardShortcut("4", modifiers: .command)
+
+                Button("Possible Leftovers") {
+                    model.destination = .orphans
+                }
+                .keyboardShortcut("5", modifiers: .command)
+
                 Button("Settings") {
                     model.destination = .settings
                 }
@@ -53,6 +68,7 @@ struct RootView: View {
             Sidebar()
                 .frame(width: 207)
 
+
             Divider()
                 .overlay(.white.opacity(0.05))
 
@@ -73,11 +89,20 @@ struct RootView: View {
                 switch model.destination {
                 case .apps:
                     ApplicationsView()
+                case .storage:
+                    StorageView()
+                case .junk:
+                    JunkView()
+                case .orphans:
+                    OrphanView()
                 case .history:
                     HistoryView()
                 case .settings:
                     AccessSettingsView()
                 }
+            }
+            .sheet(item: $model.cleanupRequest) { request in
+                CleanupConfirmationView(request: request)
             }
         }
         .background(Brand.background)
@@ -131,6 +156,25 @@ struct Sidebar: View {
                 .padding(.bottom, 5)
 
             sidebarButton(.apps)
+            sidebarButton(.storage)
+
+            Text("CLEANUP")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 1)
+
+            sidebarButton(.junk)
+            sidebarButton(.orphans)
+
+            Text("RECORDS")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 1)
+
             sidebarButton(.history)
 
             Spacer()
@@ -185,7 +229,7 @@ struct Sidebar: View {
                     .font(.system(size: 15, weight: .medium))
                     .frame(width: 20)
 
-                Text(destination.rawValue)
+                Text(destination.label)
                     .font(.system(
                         size: 13,
                         weight: active ? .semibold : .medium

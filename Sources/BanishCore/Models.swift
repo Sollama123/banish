@@ -10,6 +10,7 @@ public enum Category: String, Codable, CaseIterable, Sendable {
     case groups = "Group Containers"
     case savedState = "Saved Application State"
     case web = "Web Storage"
+    case launchAgents = "Launch Agents"
 
     public var symbol: String {
         switch self {
@@ -22,8 +23,16 @@ public enum Category: String, Codable, CaseIterable, Sendable {
         case .groups: return "square.stack.3d.up.fill"
         case .savedState: return "clock.fill"
         case .web: return "globe"
+        case .launchAgents: return "bolt.fill"
         }
     }
+}
+
+public enum ScanSource: String, Codable, Sendable {
+    case uninstaller
+    case storage
+    case junk
+    case orphan
 }
 
 public enum Confidence: String, Codable, Sendable {
@@ -82,6 +91,33 @@ public struct Candidate: Identifiable, Sendable {
     public let rootIdentity: FileIdentity
     public let bundleID: String
     public let appURL: URL
+    public let source: ScanSource
+
+    public init(
+        url: URL,
+        category: Category,
+        confidence: Confidence,
+        eligibility: Eligibility,
+        reason: String,
+        bytes: Int64?,
+        identity: FileIdentity,
+        rootIdentity: FileIdentity,
+        bundleID: String,
+        appURL: URL,
+        source: ScanSource = .uninstaller
+    ) {
+        self.url = url
+        self.category = category
+        self.confidence = confidence
+        self.eligibility = eligibility
+        self.reason = reason
+        self.bytes = bytes
+        self.identity = identity
+        self.rootIdentity = rootIdentity
+        self.bundleID = bundleID
+        self.appURL = appURL
+        self.source = source
+    }
 
     public var preselected: Bool {
         confidence == .high && eligibility == .standard
@@ -127,6 +163,8 @@ public struct HistoryItem: Codable, Identifiable, Sendable {
     public let bundleID: String
     public var outcome: ItemOutcome
     public var message: String
+    /// nil means a legacy record from before sources existed -> treat as uninstaller.
+    public var source: ScanSource?
 
     init(candidate: Candidate) {
         id = UUID()
@@ -139,6 +177,7 @@ public struct HistoryItem: Codable, Identifiable, Sendable {
         bundleID = candidate.bundleID
         outcome = .pending
         message = "Awaiting move"
+        source = candidate.source
     }
 }
 
