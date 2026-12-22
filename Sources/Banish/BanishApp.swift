@@ -2,6 +2,17 @@ import SwiftUI
 import BanishCore
 
 @main
+enum Launcher {
+    static func main() async {
+        // Draws the screens to PNG files from a fake Mac, without opening a window.
+        if let folder = ProcessInfo.processInfo.environment["BANISH_RENDER"] {
+            await Render.run(into: URL(fileURLWithPath: folder))
+        } else {
+            BanishApp.main()
+        }
+    }
+}
+
 struct BanishApp: App {
     @StateObject private var model = AppModel()
 
@@ -9,53 +20,37 @@ struct BanishApp: App {
         Window("Banish", id: "main") {
             RootView()
                 .environmentObject(model)
-                .preferredColorScheme(.dark)
-                .tint(Brand.violet)
-                .frame(minWidth: 890, minHeight: 610)
+                .frame(minWidth: 820, minHeight: 520)
+                .onAppear { model.start() }
         }
-        .defaultSize(width: 1080, height: 750)
-        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1000, height: 680)
         .commands {
-            CommandGroup(replacing: .newItem) {}
-
-            CommandMenu("Banish") {
-                Button("Applications") {
-                    model.destination = .apps
-                }
-                .keyboardShortcut("1", modifiers: .command)
-
-                Button("History") {
-                    model.destination = .history
-                }
-                .keyboardShortcut("2", modifiers: .command)
-
-                Button("Storage") {
-                    model.destination = .storage
-                }
-                .keyboardShortcut("3", modifiers: .command)
-
-                Button("Junk Cleanup") {
-                    model.destination = .junk
-                }
-                .keyboardShortcut("4", modifiers: .command)
-
-                Button("Possible Leftovers") {
-                    model.destination = .orphans
-                }
-                .keyboardShortcut("5", modifiers: .command)
-
-                Button("Settings") {
-                    model.destination = .settings
-                }
-                .keyboardShortcut(",", modifiers: .command)
-
-                Divider()
-
-                Button("Refresh Applications") {
-                    model.refresh()
-                }
-                .keyboardShortcut("r", modifiers: .command)
+            CommandGroup(replacing: .newItem) {
+                Button("Open App…") { model.chooseApp() }
+                    .keyboardShortcut("o", modifiers: .command)
             }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Put Back Last Removal") { model.undoLast() }
+                    .keyboardShortcut("z", modifiers: .command)
+            }
+            CommandMenu("Go") {
+                ForEach(Array(Tab.allCases.enumerated()), id: \.element) { index, tab in
+                    Button(tab.rawValue) { model.tab = tab }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
+                Divider()
+                Button("Refresh") {
+                    model.refresh()
+                    if model.tab == .leftovers { model.loadLeftovers() }
+                }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button("Move to Trash…") { model.removeShortcut() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+            }
+        }
+
+        Settings {
+            SettingsView().environmentObject(model)
         }
     }
 }
@@ -64,201 +59,87 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        HStack(spacing: 0) {
-            Sidebar()
-                .frame(width: 207)
-
-
+        VStack(spacing: 0) {
+            Picker("Section", selection: $model.tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .padding(8)
             Divider()
-                .overlay(.white.opacity(0.05))
 
-            ZStack {
-                Brand.background
-
-                RadialGradient(
-                    colors: [
-                        Brand.violet.opacity(0.085),
-                        Color.clear
-                    ],
-                    center: .topTrailing,
-                    startRadius: 0,
-                    endRadius: 530
-                )
-                .allowsHitTesting(false)
-
-                switch model.destination {
-                case .apps:
-                    ApplicationsView()
-                case .storage:
-                    StorageView()
-                case .junk:
-                    JunkView()
-                case .orphans:
-                    OrphanView()
-                case .history:
-                    HistoryView()
-                case .settings:
-                    AccessSettingsView()
-                }
+            if !model.inventoryWarnings.isEmpty {
+                Banner(text: model.inventoryWarnings.joined(separator: " "))
+                    .padding(8)
             }
-            .sheet(item: $model.cleanupRequest) { request in
-                CleanupConfirmationView(request: request)
+
+            switch model.tab {
+            case .apps: AppsView()
+            case .leftovers: LeftoversView()
+            case .history: HistoryView()
             }
         }
-        .background(Brand.background)
-        .onAppear {
-            model.start()
+        .background(Color(nsColor: .windowBackgroundColor))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let app = urls.first(where: { $0.pathExtension.lowercased() == "app" }) else { return false }
+            model.open(app)
+            return true
         }
-        .alert(
-            "Banish",
-            isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: {
-                    if !$0 { model.errorMessage = nil }
-                }
-            )
-        ) {
-            Button("OK") {
-                model.errorMessage = nil
-            }
+        .confirmationDialog(confirmTitle, isPresented: $model.confirming) {
+            Button("Move to Trash", role: .destructive) { model.remove() }
+            Button("Cancel", role: .cancel) {}
         } message: {
-            Text(model.errorMessage ?? "")
+            Text("Only the ticked items move. You can put them back until you empty the Trash.")
         }
-        .sheet(item: $model.report) { report in
-            ReportView(report: report)
+        .alert("Quit \(model.selectedApp?.name ?? "the app") first?", isPresented: $model.quitPrompt) {
+            Button("Quit") { model.quitSelected() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Save your work. Banish asks it to quit and never forces it.")
         }
+        .alert("Banish", isPresented: Binding(
+            get: { model.message != nil },
+            set: { if !$0 { model.message = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.message ?? "")
+        }
+    }
+
+    private var confirmTitle: String {
+        let plan = model.tab == .leftovers ? model.leftoverPlan : model.plan
+        let size = formattedBytes(plan.compactMap(\.bytes).reduce(0, +))
+        return "Move \(plan.count) item\(plan.count == 1 ? "" : "s") (\(size)) to the Trash?"
     }
 }
 
-struct Sidebar: View {
+struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 11) {
-                BanishMark(size: 36)
-
-                Text("Banish")
-                    .font(.system(
-                        size: 22,
-                        weight: .bold,
-                        design: .rounded
-                    ))
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 45)
-            .padding(.bottom, 29)
-
-            Text("LIBRARY")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 14)
-                .padding(.bottom, 5)
-
-            sidebarButton(.apps)
-            sidebarButton(.storage)
-
-            Text("CLEANUP")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 14)
-                .padding(.top, 14)
-                .padding(.bottom, 1)
-
-            sidebarButton(.junk)
-            sidebarButton(.orphans)
-
-            Text("RECORDS")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 14)
-                .padding(.top, 14)
-                .padding(.bottom, 1)
-
-            sidebarButton(.history)
-
-            Spacer()
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 7) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .foregroundStyle(Brand.mint)
-
-                    Text("Private by design")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-
-                Text("No tracking. No accounts.\nEverything stays on your Mac.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .surface(13)
-            .padding(.bottom, 10)
-
-            sidebarButton(.settings)
-
-            HStack {
-                Text("v0.1.0")
-                Spacer()
-                Text("PRE-ALPHA")
-            }
-            .font(.system(size: 9, weight: .medium))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-        }
-        .padding(.horizontal, 13)
-        .padding(.bottom, 8)
-        .background(.ultraThinMaterial)
+    private var version: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development build"
     }
 
-    private func sidebarButton(
-        _ destination: Destination
-    ) -> some View {
-        let active = model.destination == destination
-
-        return Button {
-            model.destination = destination
-        } label: {
-            HStack(spacing: 11) {
-                Image(systemName: destination.symbol)
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 20)
-
-                Text(destination.label)
-                    .font(.system(
-                        size: 13,
-                        weight: active ? .semibold : .medium
-                    ))
-
-                Spacer()
-
-                if destination == .apps && !model.apps.isEmpty {
-                    Text("\(model.apps.count)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Full Disk Access").font(.headline)
+            Text("Banish works without it. macOS may then hide or refuse some app data, such as sandbox containers, and the Trash. To allow it: open the settings below, press +, choose Banish, then quit and reopen Banish.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Open Full Disk Access Settings") { model.openFullDiskAccess() }
+                Button("Show Banish in Finder") { model.reveal(Bundle.main.bundleURL) }
             }
-            .foregroundStyle(
-                active ? Brand.lavender : Color.primary.opacity(0.77)
-            )
-            .padding(.horizontal, 13)
-            .frame(height: 41)
-            .background(
-                RoundedRectangle(cornerRadius: 11)
-                    .fill(
-                        active
-                            ? Brand.violet.opacity(0.16)
-                            : Color.clear
-                    )
-            )
-            .contentShape(Rectangle())
+            Divider()
+            Text("Banish \(version). Free and open source. No accounts, tracking or network access. Nothing is permanently deleted.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("History: ~/Library/Application Support/Banish/history.json")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
         }
-        .buttonStyle(.plain)
-        .disabled(model.executing)
+        .padding(20)
+        .frame(width: 460)
     }
 }

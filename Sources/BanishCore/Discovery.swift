@@ -1,152 +1,84 @@
 import Foundation
+import CoreServices
+import Darwin
 
 public enum SizeCalculator {
+    /// Allocated bytes on disk. Never follows symlinks or crosses volumes.
+    /// A partial estimate is returned; it throws only when nothing could be read.
     public static func measure(_ url: URL) throws -> Int64 {
-        let fm = FileManager.default
-        let initial = try FileSafety.identity(url)
+        _ = try FileSafety.identity(url)
 
-        if !initial.directory {
-            let values = try url.resourceValues(
-                forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey]
-            )
-
-            guard let size = values.totalFileAllocatedSize ??
-                    values.fileSize else {
-                throw BanishError.unavailable("Size is unavailable.")
-            }
-
-            return Int64(size)
+        guard let root = strdup(url.path) else {
+            throw BanishError.unavailable("Size is unavailable.")
         }
+        defer { free(root) }
 
-        let keys: [URLResourceKey] = [
-            .isSymbolicLinkKey,
-            .isDirectoryKey,
-            .totalFileAllocatedSizeKey,
-            .fileSizeKey,
-            .isUbiquitousItemKey
-        ]
+        var paths: [UnsafeMutablePointer<CChar>?] = [root, nil]
 
-        var incomplete = false
+        // fts is several times faster than FileManager's enumerator on app bundles.
+        guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_XDEV | FTS_NOCHDIR, nil) else {
+            throw BanishError.unavailable("Unable to enumerate this folder.")
+        }
+        defer { fts_close(tree) }
+
         var total: Int64 = 0
         var counted = 0
-        var visitedInodes = Set<InodeKey>()
+        var visited = 0
+        var incomplete = false
+        var hardLinks = Set<UInt64>()
 
-        guard let iterator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: [],
-            errorHandler: { _, _ in
+        while let entry = fts_read(tree) {
+            visited += 1
+            if visited % 512 == 0 { try Task.checkCancellation() }
+
+            switch Int32(entry.pointee.fts_info) {
+            case FTS_F:
+                let info = entry.pointee.fts_statp.pointee
+                if info.st_nlink > 1, !hardLinks.insert(UInt64(info.st_ino)).inserted {
+                    continue
+                }
+                total += Int64(info.st_blocks) * 512
+                counted += 1
+            case FTS_DNR, FTS_ERR, FTS_NS:
                 incomplete = true
-                return true
-            }
-        ) else {
-            throw BanishError.unavailable(
-                "Unable to enumerate this folder."
-            )
-        }
-
-        for case let file as URL in iterator {
-            try Task.checkCancellation()
-
-            do {
-                let values = try file.resourceValues(
-                    forKeys: Set(keys)
-                )
-
-                if values.isSymbolicLink == true {
-                    iterator.skipDescendants()
-                    continue
-                }
-
-                if values.isUbiquitousItem == true {
-                    iterator.skipDescendants()
-                    incomplete = true
-                    continue
-                }
-
-                // Size measurement only needs type, device and inode. It must
-                // not use FileSafety.identity here: app bundles legitimately
-                // contain hard-linked files, which are ineligible for removal
-                // but still count toward the bundle's size.
-                var info = stat()
-
-                let result = file.withUnsafeFileSystemRepresentation {
-                    path in
-                    guard let path else { return Int32(-1) }
-                    return Darwin.lstat(path, &info)
-                }
-
-                guard result == 0 else {
-                    incomplete = true
-                    iterator.skipDescendants()
-                    continue
-                }
-
-                let type = info.st_mode & mode_t(S_IFMT)
-
-                guard type == mode_t(S_IFREG) ||
-                      type == mode_t(S_IFDIR) else {
-                    continue
-                }
-
-                let device = UInt64(UInt32(bitPattern: info.st_dev))
-
-                guard device == initial.device else {
-                    iterator.skipDescendants()
-                    incomplete = true
-                    continue
-                }
-
-                guard type == mode_t(S_IFREG) else { continue }
-
-                if info.st_nlink > 1 {
-                    let key = InodeKey(
-                        device: device,
-                        inode: UInt64(info.st_ino)
-                    )
-
-                    guard visitedInodes.insert(key).inserted else {
-                        continue
-                    }
-                }
-
-                if let size = values.totalFileAllocatedSize ??
-                        values.fileSize {
-                    let sum = total.addingReportingOverflow(
-                        Int64(size)
-                    )
-
-                    guard !sum.overflow else {
-                        throw BanishError.unavailable(
-                            "The estimated size is too large."
-                        )
-                    }
-
-                    total = sum.partialValue
-                    counted += 1
-                } else {
-                    incomplete = true
-                }
-            } catch {
-                incomplete = true
-                iterator.skipDescendants()
+            default:
+                break
             }
         }
 
-        // A partial estimate is still useful; only refuse when nothing at all
-        // could be measured (for example a protected system app).
         guard counted > 0 || !incomplete else {
-            throw BanishError.unavailable(
-                "Some content could not be measured."
-            )
+            throw BanishError.unavailable("Some content could not be measured.")
         }
 
         return total
     }
 
-    private struct InodeKey: Hashable {
-        let device: UInt64
-        let inode: UInt64
+    /// Sizes many items concurrently, reporting each as it finishes. Cancellable.
+    public static func measureEach(
+        _ urls: [URL],
+        limit: Int = 6,
+        onResult: (Int, Int64?) async -> Void
+    ) async {
+        await withTaskGroup(of: (Int, Int64?).self) { group in
+            var next = 0
+            func add() {
+                guard next < urls.count, !Task.isCancelled else { return }
+                let index = next
+                next += 1
+                group.addTask { (index, try? measure(urls[index])) }
+            }
+            for _ in 0..<limit { add() }
+            for await (index, size) in group {
+                await onResult(index, size)
+                add()
+            }
+        }
+    }
+
+    public static func measureAll(_ urls: [URL]) async -> [Int64?] {
+        var results = [Int64?](repeating: nil, count: urls.count)
+        await measureEach(urls) { results[$0] = $1 }
+        return results
     }
 }
 
@@ -157,18 +89,19 @@ public struct AppDiscovery: Sendable {
         self.policy = policy
     }
 
-    public static func metadata(
-        at url: URL
-    ) throws -> (id: String, name: String, version: String) {
-        let plist = url
-            .appendingPathComponent("Contents")
-            .appendingPathComponent("Info.plist")
+    public struct Metadata: Sendable {
+        public let id: String
+        public let name: String
+        public let version: String
+        public let names: Set<String>
+    }
+
+    public static func metadata(at url: URL) throws -> Metadata {
+        let plist = url.appendingPathComponent("Contents/Info.plist")
 
         try FileSafety.verifyAncestors(of: plist)
 
-        let file = try FileSafety.identity(plist)
-
-        guard !file.directory else {
+        guard try !FileSafety.identity(plist).directory else {
             throw BanishError.unsafe("Invalid application metadata.")
         }
 
@@ -176,178 +109,137 @@ public struct AppDiscovery: Sendable {
 
         guard data.count <= 4_000_000,
               let dictionary = try PropertyListSerialization
-                .propertyList(
-                    from: data,
-                    options: [],
-                    format: nil
-                ) as? [String: Any],
+                .propertyList(from: data, options: [], format: nil) as? [String: Any],
               let id = dictionary["CFBundleIdentifier"] as? String else {
             throw BanishError.unsafe("Missing bundle identifier.")
         }
 
-        let name =
-            dictionary["CFBundleDisplayName"] as? String ??
-            dictionary["CFBundleName"] as? String ??
-            url.deletingPathExtension().lastPathComponent
+        let file = url.deletingPathExtension().lastPathComponent
+        let display = dictionary["CFBundleDisplayName"] as? String
+        let short = dictionary["CFBundleName"] as? String
 
-        let version =
-            dictionary["CFBundleShortVersionString"] as? String ??
-            dictionary["CFBundleVersion"] as? String ??
-            "Unknown"
-
-        return (id, name, version)
+        return Metadata(
+            id: id,
+            name: display ?? short ?? file,
+            version: dictionary["CFBundleShortVersionString"] as? String ??
+                dictionary["CFBundleVersion"] as? String ?? "Unknown",
+            names: Set([display, short, file].compactMap { $0 }.filter { !$0.isEmpty })
+        )
     }
 
-    private func helperIDs(
-        inside app: URL,
-        parentID: String
-    ) -> Set<String> {
-        let relativeRoots = [
-            "Contents/Library/LoginItems",
-            "Contents/XPCServices"
+    /// Identifiers of code shipped inside the bundle (login items, XPC services,
+    /// helpers, extensions) that belong to the same vendor.
+    private func helperIDs(inside app: URL, parentID: String) -> Set<String> {
+        let folders = [
+            "Contents/Library/LoginItems", "Contents/XPCServices",
+            "Contents/Helpers", "Contents/PlugIns"
         ]
-
+        let vendor = PathPolicy.vendor(of: parentID)
         var ids = Set<String>()
 
-        for relative in relativeRoots {
-            let root = app.appendingPathComponent(relative)
-
-            guard (try? FileSafety.verifyAncestors(of: root)) != nil,
-                  (try? FileSafety.identity(root))?.directory == true,
-                  let urls = try? FileManager.default.contentsOfDirectory(
-                    at: root,
-                    includingPropertiesForKeys: nil
-                  ) else {
-                continue
-            }
+        for folder in folders {
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: app.appendingPathComponent(folder),
+                includingPropertiesForKeys: nil
+            )) ?? []
 
             for url in urls.prefix(100) {
-                guard ["app", "xpc"].contains(
-                    url.pathExtension.lowercased()
-                ),
-                let metadata = try? Self.metadata(at: url),
-                metadata.id.hasPrefix(parentID + "."),
-                policy.permittedBundleID(metadata.id) else {
-                    continue
-                }
-
-                ids.insert(metadata.id)
+                guard ["app", "xpc", "appex"].contains(url.pathExtension.lowercased()),
+                      let id = try? Self.metadata(at: url).id,
+                      PathPolicy.vendor(of: id) == vendor,
+                      id != parentID,
+                      policy.permittedBundleID(id) else { continue }
+                ids.insert(id)
             }
         }
 
         return ids
     }
 
+    private func app(at url: URL, system: Bool) throws -> InstalledApp? {
+        let identity = try FileSafety.identity(url)
+        guard identity.directory else { return nil }
+
+        let meta = try Self.metadata(at: url)
+        let isBanish = url.lastPathComponent.lowercased() == "banish.app" ||
+            url.standardizedFileURL.path == Bundle.main.bundleURL.standardizedFileURL.path
+
+        return InstalledApp(
+            name: meta.name,
+            bundleID: meta.id,
+            version: meta.version,
+            url: url,
+            bytes: nil,
+            protected: system || isBanish || !policy.permittedBundleID(meta.id),
+            identity: identity,
+            helperIDs: helperIDs(inside: url, parentID: meta.id),
+            names: meta.names,
+            lastUsed: MDItemCreate(nil, url.path as CFString).flatMap {
+                MDItemCopyAttribute($0, kMDItemLastUsedDate) as? Date
+            }
+        )
+    }
+
+    /// Lists apps without measuring them, so the list appears at once.
+    /// Looks in each root and one folder below it (vendor folders, Utilities).
     public func load() throws -> InventoryResult {
         var apps: [InstalledApp] = []
-        var warnings: [String] = []
+        var warnings = Set<String>()
 
-        let roots = policy.applicationRoots + [
-            URL(fileURLWithPath: "/System/Applications"),
-            URL(fileURLWithPath: "/Applications/Utilities")
-        ]
+        func visit(_ folder: URL, system: Bool, depth: Int) throws {
+            let contents = try FileManager.default.contentsOfDirectory(
+                at: folder,
+                includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
 
-        for root in roots {
-            try Task.checkCancellation()
+            for url in contents {
+                try Task.checkCancellation()
 
-            do {
-                try FileSafety.verifyAncestors(of: root)
+                let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                // Symlinked stubs (Safari) are managed by the system.
+                if values?.isSymbolicLink == true { continue }
 
-                guard try FileSafety.identity(root).directory else {
-                    continue
-                }
-
-                let contents = try FileManager.default
-                    .contentsOfDirectory(
-                        at: root,
-                        includingPropertiesForKeys: nil,
-                        options: [.skipsHiddenFiles]
-                    )
-
-                for url in contents {
-                    try Task.checkCancellation()
-
-                    guard url.pathExtension.lowercased() == "app" else {
+                do {
+                    if url.pathExtension.lowercased() == "app" {
+                        if let found = try app(at: url, system: system) { apps.append(found) }
+                    } else if depth == 0, values?.isDirectory == true {
+                        try visit(url, system: system, depth: 1)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // iPhone and iPad apps keep their plist elsewhere; Launch Services knows them.
+                    if FileManager.default.fileExists(atPath: url.appendingPathComponent("Wrapper").path) {
                         continue
                     }
-
-                    do {
-                        // Symlinked app stubs (for example /Applications/Safari.app
-                        // on newer macOS) are managed by the system, not removable
-                        // candidates. Skip them quietly.
-                        if (try? url.resourceValues(
-                            forKeys: [.isSymbolicLinkKey]
-                        ).isSymbolicLink) == true {
-                            continue
-                        }
-
-                        let identity = try FileSafety.identity(url)
-
-                        guard identity.directory else { continue }
-
-                        let meta = try Self.metadata(at: url)
-
-                        let protected =
-                            !policy.applicationRoots.contains(
-                                where: { $0.path == root.path }
-                            ) ||
-                            !policy.permittedBundleID(meta.id) ||
-                            url.lastPathComponent.lowercased() == "banish.app" ||
-                            url.standardizedFileURL.path ==
-                                Bundle.main.bundleURL.standardizedFileURL.path
-
-                        let bytes: Int64?
-
-                        do {
-                            bytes = try SizeCalculator.measure(url)
-                        } catch is CancellationError {
-                            throw CancellationError()
-                        } catch {
-                            bytes = nil
-                        }
-
-                        apps.append(
-                            InstalledApp(
-                                name: meta.name,
-                                bundleID: meta.id,
-                                version: meta.version,
-                                url: url,
-                                bytes: bytes,
-                                protected: protected,
-                                identity: identity,
-                                helperIDs: helperIDs(
-                                    inside: url,
-                                    parentID: meta.id
-                                )
-                            )
-                        )
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        warnings.append(
-                            "\(url.lastPathComponent) could not be inspected."
-                        )
-                    }
+                    warnings.insert("\(url.lastPathComponent) could not be inspected.")
                 }
+            }
+        }
+
+        let roots = policy.applicationRoots.map { ($0, false) } +
+            policy.systemApplicationRoots.map { ($0, true) }
+
+        for (root, system) in roots {
+            do {
+                try FileSafety.verifyAncestors(of: root)
+                try visit(root, system: system, depth: 0)
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as POSIXError where error.code == .ENOENT {
                 continue
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                continue
             } catch {
-                warnings.append(
-                    "Could not inspect \(root.lastPathComponent)."
-                )
+                warnings.insert("Could not inspect \(root.lastPathComponent).")
             }
         }
 
         apps.sort {
-            $0.name.localizedCaseInsensitiveCompare($1.name)
-                == .orderedAscending
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
 
-        return InventoryResult(
-            apps: apps,
-            warnings: Array(Set(warnings)).sorted()
-        )
+        return InventoryResult(apps: apps, warnings: warnings.sorted())
     }
 }

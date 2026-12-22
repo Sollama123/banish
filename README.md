@@ -1,131 +1,76 @@
-# Banish
+# Banish: a Mac app uninstaller you can undo
 
-**The Mac uninstaller that shows you everything, moves it to the Trash, and lets you put it back.**
+Banish is a free, open-source uninstaller for macOS. Pick an app, see every file it found and why,
+move the ticked ones to the Trash, and put them back if you change your mind.
 
-Free · open source (MIT) · native SwiftUI · zero telemetry · no subscription.
+SwiftUI, macOS 14 or later, MIT licence. No accounts, no tracking, no network access, no permanent deletion.
 
-> **Status: v0.1.0 pre-alpha.** The native app builds, passes its fixture tests, and runs on
-> macOS 14+. Removal and Put Back have not yet been exercised against real apps and Trash on a
-> disposable account or VM — do that before pointing it at anything you care about.
-> Market and technical background lives in [docs/research.md](docs/research.md).
+> **Status: pre-release.** Matching, removal and Put Back are tested against fake apps, a fake
+> Library and a fake Trash. They have not yet been exercised on real apps and the real Trash, so
+> keep a backup and read the list before you confirm.
 
-## Why another Mac cleaner?
+![Reviewing an app's files before removing it](docs/images/review-light.png)
 
-Because in 2026 the "cleaner suite" lane is full (PureMac, Mole, CleanMyMac) and the
-**uninstaller** lane has a hole: the 15k★ open-source leader Pearcleaner has been on hold since
-May 2026, AppCleaner is minimal, and Mole's GUI is paid. Meanwhile paid indie uninstallers keep
-appearing because people still ask for the same thing:
+## What it does
 
-> Drag an app to the Trash and its caches, preferences, containers and launch agents stay behind.
+- **Lists your apps** with size and last use. Sort by size, longest unused or name; search by name
+  or bundle ID. Apps that are part of macOS are hidden.
+- **Shows exactly what goes** and how much space it takes: the app, its caches, logs, preferences,
+  containers, Application Support folder, saved state, web data and background (launch) items.
+- **Ticks only what is certain**: the app, caches, logs and saved state named exactly for its
+  bundle identifier, and launch agents that start a program inside it. Anything that may hold your
+  data waits for you to tick it.
+- **Keeps what is shared**: files of other installed apps, shared group containers, and data still
+  used by a second copy of the app stay put, with the reason shown.
+- **Tells you what it cannot do**: system extensions, a vendor's own uninstaller, package receipts
+  and items in `/Library` that need an administrator are listed as notes and left alone.
+- **Finds leftovers** of apps that are already gone. Nothing there is ticked for you.
+- **Undoes**: everything goes to the Trash and is written to a history file first. Put it back
+  (⌘Z, or per item) even after relaunching, as long as the Trash has not been emptied.
 
-Banish is the free, open-source answer, built around the thing the category never gets right:
-**trust**.
+![Leftovers of an app that is gone](docs/images/leftovers-light.png)
+![After removal, with Put Back](docs/images/removed-light.png)
 
-## What v0.1 does
+The pictures are drawn offscreen from made-up apps.
 
-- **Installed application discovery** — `/Applications`, `~/Applications`, `/System/Applications`
-  and `/Applications/Utilities`; search by name or bundle ID, sort by size or name. Apple and
-  system apps are listed as protected and cannot be selected.
-- **Footprint scan per app** — the bundle plus an explicit `~/Library` allowlist: Application
-  Support, Caches, Preferences (including ByHost), Logs, Containers, Group Containers, Saved
-  Application State, HTTPStorages, WebKit and Launch Agents. Unreadable categories are reported
-  as partial coverage, never as empty.
-- **Launch agents** — plists in `~/Library/LaunchAgents` that match the app's bundle ID (exact or
-  bundle-ID prefix) are offered for manual review. Before moving one, Banish stops it with
-  `launchctl bootout gui/$UID/<label>`; it never runs `disable`, never touches `com.apple.*`
-  labels and never fails the move if `launchctl` refuses.
-- **Storage** — read-mostly disk explorer with size ranking, drill-down, breadcrumb and
-  inspector. Sizes are visible anywhere inside the home folder except Documents, Desktop,
-  Downloads, Keychains, `.Trash` and system locations; only a single explicit item that sits
-  directly in an approved cleanup folder (Caches, Logs, Preferences, Saved Application State,
-  Application Support, HTTPStorages, WebKit) can be moved to Trash.
-- **Junk Cleanup** — immediate children of `~/Library/Caches` and `~/Library/Logs` only. Nothing
-  is preselected, caches/logs of running apps are blocked, `com.apple.*` and Banish's own data
-  are skipped, and Downloads is never enumerated.
-- **Possible Leftovers** — identifier-shaped items in the `~/Library` allowlist that match no
-  installed app. Removal is offered only when Banish's own uninstall history recorded removing
-  that exact bundle ID, the installed-app inventory was complete, and the item is inside a
-  cleanup root. Unknown identifiers are shown as blocked evidence only; Containers and Group
-  Containers are never candidates.
-- **Reason for everything** — every candidate shows its path, estimated size, a confidence tag
-  and *why* it matched. Only the app bundle and exact bundle-ID caches/logs are ticked by
-  default; anything that could hold personal data stays unticked.
-- **Trash only** — approved items go through `FileManager.trashItem`; nothing is permanently
-  deleted, no `rm`, no privileged helper, no forced quit (Banish asks the app to quit normally).
-- **History + Put Back** — every operation is recorded in
-  `~/Library/Application Support/Banish/history.json` before anything moves; moved items can be
-  put back to their original path while they are still in Trash. Restoration never overwrites an
-  existing file.
-- **Never touch** — Documents/Desktop/Downloads, `com.apple.*`, shared or unverified containers,
-  symlinks, escaped paths and items that changed after scanning are rejected.
-- **Honest permissions** — Banish works without Full Disk Access; when access fails it says so
-  and offers a deep link to the Full Disk Access pane.
+## Install
 
-Explicitly outside v0.1: batch uninstall, Trash watcher, vendor-folder detection, privileged
-helpers, duplicates, malware scanning, "speed up your Mac", app updaters.
+Download `Banish-<version>.zip` from [Releases](https://github.com/Sollama123/banish/releases),
+if one is published, unzip it and move Banish to Applications. It is ad-hoc signed and **not
+notarized**, so on first launch macOS will refuse; open System Settings › Privacy & Security and
+choose **Open Anyway**. Compare the download with the `.sha256` file next to it.
 
-## Build and run
+Banish works without Full Disk Access. With it, macOS lets Banish read more app data (such as
+sandbox containers) and the Trash. Settings (⌘,) has a button to the right pane.
 
-Requirements: macOS 14+, Swift 6 toolchain (Xcode 16+ or the Command Line Tools).
+## Keyboard
+
+⌘O open an app · ⌘F search · ⌘1/2/3 Apps, Leftovers, History · ⌘⌫ move to Trash ·
+⌘Z put back · ⌘R refresh
+
+## Limits
+
+- It only removes apps in `/Applications` and `~/Applications` (including one folder deep).
+- Matching is by bundle identifier or exact name, so it can miss oddly named files.
+- It cannot remove anything that needs an administrator password.
+- Between the last check and the move to the Trash there is a very small window in which another
+  program could change a file; Banish does not lock files.
+
+## Build from source
+
+Needs a Swift 6 toolchain (Xcode 16+ or the Command Line Tools).
 
 ```bash
-swift build
 swift test
-./Scripts/build-app.sh     # tests, release build, icon, dist/Banish.app, ad-hoc signature
-open dist/Banish.app
+./Scripts/build-app.sh                 # tests, release build, icon, dist/Banish.app
+BANISH_RENDER=docs/images swift run Banish   # redraw the screenshots from fake apps
 ```
 
-Only the Command Line Tools are needed on a Mac without Xcode. Because the `@State` macro's
-plugin ships only with full Xcode, the views keep their few bits of local state in a boxed
-`ObservableObject` (`LocalState`) instead — see the note in `Sources/Banish/Design.swift`.
+`Sources/BanishCore` holds matching, scanning, removal and history, with no UI; `Sources/Banish`
+is the app. Background research is in [docs/research.md](docs/research.md).
 
-## Project layout
-
-```text
-Banish/
-├── Package.swift
-├── Sources/
-│   ├── BanishCore/                 # pure logic, fixture-testable, no UI
-│   │   ├── Models.swift            # app, candidate, history and error models
-│   │   ├── FileSafety.swift        # identity, ancestor, path policy, allowlist
-│   │   ├── Discovery.swift         # app inventory, Info.plist metadata, sizes
-│   │   ├── Scanner.swift           # matching rules, footprint scan, removal planner
-│   │   ├── Cleanup.swift           # CleanupPolicy + Storage/Junk/Orphan scanners
-│   │   └── Operations.swift        # Trash + durable history + Put Back coordinator
-│   └── Banish/                     # SwiftUI app
-│       ├── BanishApp.swift         # window, sidebar, commands
-│       ├── AppModel.swift          # @MainActor state and operations
-│       ├── Design.swift            # brand, surfaces, tags, loading state
-│       ├── ApplicationsView.swift  # app browser
-│       ├── ReviewView.swift        # footprint review + confirmation sheet
-│       ├── CleanupViews.swift      # Storage, Junk Cleanup, Possible Leftovers
-│       └── HistorySettings.swift   # history, Put Back, settings, report
-├── Tests/BanishCoreTests/          # Swift Testing fixtures (temp dirs only)
-├── Resources/Info.plist
-├── Scripts/
-│   ├── icon.swift                  # generates the app icon with AppKit
-│   └── build-app.sh                # tests → release build → dist/Banish.app
-└── .github/workflows/ci.yml
-```
-
-## Safety model
-
-- Scanning and review are read-only; nothing moves until an explicit confirmation.
-- Ownership confidence and removal eligibility are separate decisions.
-- Every uninstaller move goes through `PathPolicy.validate`; every cleanup move (Storage, Junk,
-  Leftovers) goes through `CleanupPolicy.validate` right before Trash. Both share `FileSafety`
-  identity checks, and a directory cleanup is refused if its subtree contains a symlink, a
-  special file or another volume.
-- Read authorization and Trash authorization are separate: Storage can measure a folder it is
-  not allowed to modify, and the inspector says so.
-- No permanent deletion, no silent permission failure, no automatic retries of unresolved
-  operations, no telemetry or networking.
-- A crash or failure mid-move leaves that item marked **unresolved** in History instead of
-  guessing where it went.
-
-Known limits of this pre-alpha (release blockers in the handbook): URL-based Trash has a residual
-validation-to-move race, container ownership is blocked rather than verified, helper attribution
-is name-based, and real Trash/Put Back behaviour still needs QA on a disposable account or VM.
+Pushing a tag like `v0.2.0` builds a universal app and publishes it with a checksum. A tag with a
+suffix (`v0.2.0-beta.1`) is published as a pre-release.
 
 ## License
 

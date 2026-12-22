@@ -109,16 +109,33 @@ public enum FileSafety {
 public struct PathPolicy: Sendable {
     public let home: URL
     public let applicationRoots: [URL]
+    /// Listed for completeness, always protected.
+    public let systemApplicationRoots: [URL]
+    /// The machine-wide Library and installer receipts: read only, never moved.
+    public let systemLibrary: URL
+    public let receipts: URL
 
     public init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        applicationRoots: [URL]? = nil
+        applicationRoots: [URL]? = nil,
+        systemApplicationRoots: [URL]? = nil,
+        systemLibrary: URL? = nil,
+        receipts: URL? = nil
     ) {
+        // Injecting a home (tests, previews) must never fall back to real system folders.
+        let isReal = applicationRoots == nil
+        let none = home.appendingPathComponent("no-system")
         self.home = home
         self.applicationRoots = applicationRoots ?? [
             URL(fileURLWithPath: "/Applications"),
             home.appendingPathComponent("Applications")
         ]
+        self.systemApplicationRoots = systemApplicationRoots ??
+            (isReal ? [URL(fileURLWithPath: "/System/Applications")] : [])
+        self.systemLibrary = systemLibrary ??
+            (isReal ? URL(fileURLWithPath: "/Library") : none)
+        self.receipts = receipts ??
+            (isReal ? URL(fileURLWithPath: "/var/db/receipts") : none)
     }
 
     public var library: URL {
@@ -126,19 +143,25 @@ public struct PathPolicy: Sendable {
     }
 
     public var roots: [(Category, URL)] {
-        [
-            (.cache, library.appendingPathComponent("Caches")),
-            (.preferences, library.appendingPathComponent("Preferences")),
-            (.preferences, library.appendingPathComponent("Preferences").appendingPathComponent("ByHost")),
-            (.logs, library.appendingPathComponent("Logs")),
-            (.support, library.appendingPathComponent("Application Support")),
-            (.containers, library.appendingPathComponent("Containers")),
-            (.groups, library.appendingPathComponent("Group Containers")),
-            (.savedState, library.appendingPathComponent("Saved Application State")),
-            (.web, library.appendingPathComponent("HTTPStorages")),
-            (.web, library.appendingPathComponent("WebKit")),
-            (.launchAgents, library.appendingPathComponent("LaunchAgents"))
+        let folders: [(Category, String)] = [
+            (.cache, "Caches"),
+            (.preferences, "Preferences"),
+            (.preferences, "Preferences/ByHost"),
+            (.logs, "Logs"),
+            (.support, "Application Support"),
+            (.containers, "Containers"),
+            (.groups, "Group Containers"),
+            (.savedState, "Saved Application State"),
+            (.web, "HTTPStorages"),
+            (.web, "WebKit"),
+            (.launchAgents, "LaunchAgents")
         ]
+        return folders.map { ($0.0, library.appendingPathComponent($0.1)) }
+    }
+
+    /// The first two components of a reverse-DNS identifier.
+    public static func vendor(of id: String) -> String {
+        id.lowercased().split(separator: ".").prefix(2).joined(separator: ".")
     }
 
     public func permittedBundleID(_ id: String) -> Bool {
@@ -151,69 +174,65 @@ public struct PathPolicy: Sendable {
             return false
         }
 
-        return id.range(
-            of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#,
+        return Self.isIdentifierShaped(id)
+    }
+
+    public static func isIdentifierShaped(_ name: String) -> Bool {
+        name.count <= 200 &&
+        name.range(
+            of: #"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$"#,
             options: .regularExpression
         ) != nil
     }
 
-    public func authorizedRoot(
-        for url: URL,
-        category: Category,
-        bundleID: String
-    ) throws -> URL {
-        guard permittedBundleID(bundleID),
-              FileSafety.isCanonicalPath(url) else {
-            throw BanishError.unsafe(
-                "Protected or unsupported application identity."
-            )
+    public static func isProtectedName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+
+        return name.hasPrefix(".") ||
+            lower == "com.apple" ||
+            lower.hasPrefix("com.apple.") ||
+            lower.hasPrefix("group.com.apple.") ||
+            lower.contains(".com.apple.") ||
+            lower.hasPrefix("com.sollama123.banish") ||
+            ["banish", "banish.app", "mobilesync", "crashreporter",
+             "diagnosticreports", "byhost", "utilities"].contains(lower)
+    }
+
+    /// The only folders anything may be moved from, or put back into.
+    public func authorizedRoot(for url: URL, category: Category) throws -> URL {
+        guard FileSafety.isCanonicalPath(url) else {
+            throw BanishError.unsafe("Invalid filesystem path.")
         }
 
         let parent = url.deletingLastPathComponent()
-        let name = url.lastPathComponent
-        let lower = name.lowercased()
+        let grandparent = parent.deletingLastPathComponent()
 
-        guard !lower.hasPrefix("com.apple."),
-              !lower.hasPrefix("group.com.apple."),
-              lower != "banish",
-              lower != "banish.app",
-              lower != "mobilesync",
-              lower != "crashreporter",
-              lower != "utilities",
-              lower != "com.sollama123.banish",
-              !lower.hasPrefix("com.sollama123.banish."),
-              !name.hasPrefix(".") else {
+        guard !Self.isProtectedName(url.lastPathComponent) else {
             throw BanishError.unsafe("This item is protected.")
         }
 
         if category == .application {
+            // Directly in an application folder, or one vendor folder below it.
             guard url.pathExtension.lowercased() == "app",
-                  let root = applicationRoots.first(
-                    where: { $0.path == parent.path }
-                  ) else {
+                  applicationRoots.contains(where: { $0.path == parent.path }) ||
+                  (parent.pathExtension.lowercased() != "app" &&
+                   applicationRoots.contains(where: { $0.path == grandparent.path })) else {
                 throw BanishError.unsafe(
-                    "Applications must be directly inside an approved folder."
+                    "Applications must be inside an Applications folder."
                 )
             }
-            return root
+            return parent
         }
 
-        guard category != .groups,
-              category != .containers else {
-            throw BanishError.unsafe(
-                "Container ownership has not been verified."
-            )
+        for (kind, root) in roots where kind == category {
+            // Logs may also sit one vendor folder deep (records from 0.1).
+            if root.path == parent.path ||
+                (category == .logs && root.path == grandparent.path) {
+                return root
+            }
         }
 
-        guard let root = roots.first(where: {
-            $0.0 == category && $0.1.path == parent.path
-        })?.1 else {
-            throw BanishError.unsafe(
-                "Outside the approved Library folders."
-            )
-        }
-
-        return root
+        throw BanishError.unsafe("Outside the approved Library folders.")
     }
 
     public func validate(_ candidate: Candidate) throws {
@@ -221,11 +240,11 @@ public struct PathPolicy: Sendable {
             throw BanishError.unsafe("This candidate is blocked.")
         }
 
-        let root = try authorizedRoot(
-            for: candidate.url,
-            category: candidate.category,
-            bundleID: candidate.bundleID
-        )
+        if candidate.source == .uninstaller, !permittedBundleID(candidate.bundleID) {
+            throw BanishError.unsafe("Protected or unsupported application identity.")
+        }
+
+        let root = try authorizedRoot(for: candidate.url, category: candidate.category)
 
         try FileSafety.verifyAncestors(of: candidate.url)
 
@@ -240,10 +259,7 @@ public struct PathPolicy: Sendable {
 
         if candidate.category == .application {
             guard current.directory,
-                  let metadata = try? AppDiscovery.metadata(
-                    at: candidate.url
-                  ),
-                  metadata.id == candidate.bundleID else {
+                  (try? AppDiscovery.metadata(at: candidate.url))?.id == candidate.bundleID else {
                 throw BanishError.changed
             }
         }
