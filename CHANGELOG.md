@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0-beta.1 (2026-12-22)
 
 ### Changed
 - Three sections: Apps, Leftovers, History. The Storage explorer and Junk Cleanup are gone: they
