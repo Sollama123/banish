@@ -44,7 +44,7 @@ struct BanishApp: App {
                     if model.tab == .leftovers { model.loadLeftovers() }
                 }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("Move to Trash…") { model.requestRemoval() }
+                Button("Move to Trash…") { model.removeShortcut() }
                     .keyboardShortcut(.delete, modifiers: .command)
             }
         }

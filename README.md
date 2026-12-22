@@ -51,7 +51,7 @@ sandbox containers) and the Trash. Settings (⌘,) has a button to the right pan
 ## Limits
 
 - It only removes apps in `/Applications` and `~/Applications` (including one folder deep).
-- Matching is by exact identifier or exact name, so it can miss oddly named files.
+- Matching is by bundle identifier or exact name, so it can miss oddly named files.
 - It cannot remove anything that needs an administrator password.
 - Between the last check and the move to the Trash there is a very small window in which another
   program could change a file; Banish does not lock files.

@@ -207,11 +207,16 @@ final class AppModel: ObservableObject {
 
     // MARK: - Remove
 
-    func requestRemoval() {
-        // In a text field, ⌘⌫ is the text's own shortcut.
+    /// ⌘⌫. In a text field it is the text's own shortcut; the button must not be.
+    func removeShortcut() {
         if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-            return editor.deleteToBeginningOfLine(nil)
+            editor.deleteToBeginningOfLine(nil)
+        } else {
+            requestRemoval()
         }
+    }
+
+    func requestRemoval() {
         guard !busy else { return }
         if tab == .leftovers {
             if !leftoverPlan.isEmpty { confirming = true }
