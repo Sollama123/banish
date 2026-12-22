@@ -3,6 +3,8 @@ import Darwin
 
 public protocol TrashOperating: Sendable {
     func trash(_ url: URL) throws -> URL
+    /// The Trash that items from `original` go to.
+    func folder(for original: URL) throws -> URL
 }
 
 public struct SystemTrash: TrashOperating {
@@ -11,24 +13,56 @@ public struct SystemTrash: TrashOperating {
     public func trash(_ url: URL) throws -> URL {
         var result: NSURL?
 
-        try FileManager.default.trashItem(
-            at: url,
-            resultingItemURL: &result
-        )
+        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
 
         guard let result else {
-            throw BanishError.unavailable(
-                "macOS did not return a Trash location."
-            )
+            throw BanishError.unavailable("macOS did not return a Trash location.")
         }
 
         return result as URL
+    }
+
+    public func folder(for original: URL) throws -> URL {
+        try FileManager.default.url(
+            for: .trashDirectory,
+            in: .userDomainMask,
+            appropriateFor: original.deletingLastPathComponent(),
+            create: false
+        )
+    }
+}
+
+public protocol LaunchControlling: Sendable {
+    func unload(label: String)
+    func load(plist: URL)
+}
+
+/// `launchctl` in the user's own session. Best effort; never `disable`.
+public struct SystemLaunchControl: LaunchControlling {
+    public init() {}
+
+    public func unload(label: String) {
+        run(["bootout", "gui/\(getuid())/\(label)"])
+    }
+
+    public func load(plist: URL) {
+        run(["bootstrap", "gui/\(getuid())", plist.path])
+    }
+
+    private func run(_ arguments: [String]) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        if (try? process.run()) != nil { process.waitUntilExit() }
     }
 }
 
 public actor OperationCoordinator {
     private let policy: PathPolicy
     private let trashService: any TrashOperating
+    private let launchControl: any LaunchControlling
     private let historyURL: URL
 
     private var entries: [HistoryEntry] = []
@@ -38,66 +72,70 @@ public actor OperationCoordinator {
     public init(
         policy: PathPolicy = PathPolicy(),
         trashService: any TrashOperating = SystemTrash(),
+        launchControl: any LaunchControlling = SystemLaunchControl(),
         historyURL: URL? = nil
     ) {
         self.policy = policy
         self.trashService = trashService
+        self.launchControl = launchControl
         self.historyURL = historyURL ??
-            policy.library
-                .appendingPathComponent("Application Support")
-                .appendingPathComponent("Banish")
-                .appendingPathComponent("history.json")
+            policy.library.appendingPathComponent("Application Support/Banish/history.json")
     }
 
     private func loadIfNeeded() throws {
         guard !loaded else { return }
 
-        let folder = historyURL.deletingLastPathComponent()
-
         do {
-            try FileSafety.verifyAncestors(of: folder)
-            _ = try FileSafety.identity(folder)
-
-            do {
-                _ = try FileSafety.identity(historyURL)
-                let data = try Data(contentsOf: historyURL)
-
-                entries = try JSONDecoder().decode(
-                    [HistoryEntry].self,
-                    from: data
-                )
-            } catch let error as POSIXError
-                        where error.code == .ENOENT {
-                entries = []
-            }
-        } catch let error as POSIXError
-                    where error.code == .ENOENT {
+            try FileSafety.verifyAncestors(of: historyURL)
+            _ = try FileSafety.identity(historyURL)
+            entries = try JSONDecoder().decode(
+                [HistoryEntry].self, from: Data(contentsOf: historyURL)
+            )
+        } catch let error as POSIXError where error.code == .ENOENT {
             entries = []
         }
 
         var changed = false
 
-        for entryIndex in entries.indices {
-            for itemIndex in entries[entryIndex].items.indices {
-                let state = entries[entryIndex].items[itemIndex].outcome
-
-                if state == .pending || state == .restoring {
-                    entries[entryIndex].items[itemIndex].outcome =
-                        .unresolved
-
-                    entries[entryIndex].items[itemIndex].message =
-                        "The previous operation was interrupted. Check Finder before taking further action."
-
-                    changed = true
-                }
+        for entry in entries.indices {
+            for index in entries[entry].items.indices {
+                let item = entries[entry].items[index]
+                guard item.outcome == .pending || item.outcome == .restoring else { continue }
+                recover(&entries[entry].items[index])
+                changed = true
             }
         }
 
-        if changed {
-            try save()
-        }
+        if changed { try save() }
 
         loaded = true
+    }
+
+    /// Banish quit in the middle of a move: look at the disk to see where the item is.
+    private func recover(_ item: inout HistoryItem) {
+        func matches(_ url: URL) -> Bool {
+            (try? FileSafety.identity(url))?.samePersisted(as: item.identity) == true
+        }
+
+        if matches(item.original) {
+            item.outcome = item.outcome == .restoring ? .restored : .failed
+            item.message = item.outcome == .restored
+                ? "Restored to the original location."
+                : "Banish quit before moving this. It is where it was."
+            return
+        }
+
+        let guess = item.trashed ?? (try? trashService.folder(for: item.original))?
+            .appendingPathComponent(item.original.lastPathComponent)
+
+        if let guess, matches(guess) {
+            item.trashed = guess
+            item.outcome = .moved
+            item.message = "Moved to Trash."
+        } else {
+            item.outcome = .unresolved
+            item.message = "Banish quit during this move and cannot find the item. Look in the Trash."
+        }
     }
 
     private func save() throws {
@@ -137,7 +175,7 @@ public actor OperationCoordinator {
         }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
 
         let data = try encoder.encode(entries)
 
@@ -154,360 +192,235 @@ public actor OperationCoordinator {
         return entries
     }
 
+    private func begin() throws {
+        guard !busy else {
+            throw BanishError.unavailable("Another operation is in progress.")
+        }
+        try loadIfNeeded()
+        busy = true
+    }
+
+    /// The manifest is on disk before anything moves.
+    private func record(_ title: String, _ plan: [Candidate]) throws {
+        entries.insert(
+            HistoryEntry(id: UUID(), appName: title, date: Date(), items: plan.map { HistoryItem(candidate: $0) }),
+            at: 0
+        )
+
+        do {
+            try save()
+        } catch {
+            entries.removeFirst()
+            throw error
+        }
+    }
+
     public func execute(
         app: InstalledApp,
         candidates: [Candidate],
         selection: Set<String>,
         isRunning: @Sendable () async -> Bool
     ) async throws -> HistoryEntry {
-        guard !busy else {
-            throw BanishError.unavailable(
-                "Another operation is in progress."
-            )
-        }
-
-        busy = true
+        try begin()
         defer { busy = false }
-
-        try loadIfNeeded()
 
         guard !app.protected else {
             throw BanishError.unsafe("Protected application.")
         }
 
-        let plan = RemovalPlanner.make(
-            candidates: candidates,
-            selection: selection
-        )
+        let plan = RemovalPlanner.make(candidates: candidates, selection: selection)
 
         guard !plan.isEmpty,
-              plan.allSatisfy({
-                  $0.bundleID == app.bundleID &&
-                  $0.appURL.path == app.url.path
-              }) else {
-            throw BanishError.unsafe(
-                "The removal selection is invalid."
-            )
+              plan.allSatisfy({ $0.bundleID == app.bundleID && $0.appURL.path == app.url.path }) else {
+            throw BanishError.unsafe("The removal selection is invalid.")
         }
 
         try FileSafety.verifyAncestors(of: app.url)
 
         guard try FileSafety.identity(app.url) == app.identity,
-              try AppDiscovery.metadata(at: app.url).id ==
-                app.bundleID else {
+              try AppDiscovery.metadata(at: app.url).id == app.bundleID else {
             throw BanishError.changed
         }
 
-        let entry = HistoryEntry(
-            id: UUID(),
-            appName: app.name,
-            date: Date(),
-            items: plan.map { HistoryItem(candidate: $0) }
-        )
-
-        entries.insert(entry, at: 0)
-
-        do {
-            try save()
-        } catch {
-            entries.removeFirst()
-            throw error
+        guard await !isRunning() else {
+            throw BanishError.unavailable("\(app.name) is running. Quit it first. Nothing was moved.")
         }
+
+        try record(app.name, plan)
+
+        var appStayed = false
 
         for index in plan.indices {
             let candidate = plan[index]
 
-            if await isRunning() {
+            if appStayed {
                 entries[0].items[index].outcome = .deferred
-                entries[0].items[index].message =
-                    "The application or a known helper is running."
-
-                try save()
-                continue
+                entries[0].items[index].message = "Left in place because the app was not moved."
+            } else if await isRunning() {
+                entries[0].items[index].outcome = .deferred
+                entries[0].items[index].message = "Left in place: the app or a helper is running."
+            } else {
+                move(candidate, index: index)
             }
 
-            do {
-                try policy.validate(candidate)
-
-                if candidate.category != .application {
-                    try FileSafety.verifyAncestors(of: app.url)
-
-                    guard try FileSafety.identity(app.url) ==
-                            app.identity else {
-                        throw BanishError.changed
-                    }
-                }
-            } catch {
-                entries[0].items[index].outcome = .failed
-                entries[0].items[index].message =
-                    error.localizedDescription
-
-                try save()
-                continue
+            if candidate.category == .application, entries[0].items[index].outcome != .moved {
+                appStayed = true
             }
 
-            do {
-                if candidate.category == .launchAgents {
-                    bootOutLaunchAgent(
-                        at: candidate.url,
-                        bundleID: candidate.bundleID
-                    )
-                }
-
-                let destination = try trashService.trash(candidate.url)
-
-                entries[0].items[index].trashed = destination
-
-                let resultingIdentity =
-                    try FileSafety.identity(destination)
-
-                guard resultingIdentity.sameObject(
-                    as: candidate.identity
-                ) else {
-                    throw BanishError.changed
-                }
-
-                entries[0].items[index].outcome = .moved
-                entries[0].items[index].message =
-                    "Moved to Trash."
-            } catch {
-                let original = try? FileSafety.identity(candidate.url)
-
-                if original == candidate.identity {
-                    entries[0].items[index].outcome = .failed
-                    entries[0].items[index].message =
-                        "macOS could not move this item to Trash."
-                } else {
-                    entries[0].items[index].outcome = .unresolved
-                    entries[0].items[index].message =
-                        "The move could not be verified. Inspect Trash manually."
-                }
-            }
-
-            // Do not begin another move if history persistence fails.
+            // Do not begin another move if history cannot be saved.
             try save()
         }
 
         return entries[0]
     }
 
-    /// Stops a launch agent loaded in the user's GUI session. Never uses `disable`, never
-    /// touches Apple labels, and ignores failure: the plist still moves to Trash.
-    private func bootOutLaunchAgent(at url: URL, bundleID: String) {
-        guard let data = try? Data(contentsOf: url),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data,
-                  options: [],
-                  format: nil
-              ) as? [String: Any],
-              let label = plist["Label"] as? String,
-              !label.isEmpty,
-              label.count <= 200,
-              !label.lowercased().hasPrefix("com.apple."),
-              label == bundleID || label.hasPrefix(bundleID + "."),
-              label.allSatisfy({
-                  $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_"
-              }) else {
-            return
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["bootout", "gui/\(getuid())/\(label)"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            // Best effort only.
-        }
-    }
-
+    /// Removes leftovers of apps that are already gone.
     public func executeCleanup(
         title: String,
         candidates: [Candidate],
         selection: Set<String>
-    ) async throws -> HistoryEntry {
-        guard !busy else {
-            throw BanishError.unavailable(
-                "Another operation is in progress."
-            )
-        }
-
-        busy = true
+    ) throws -> HistoryEntry {
+        try begin()
         defer { busy = false }
 
-        try loadIfNeeded()
-
-        let cleanup = CleanupPolicy(policy: policy)
-        let plan = RemovalPlanner.make(
-            candidates: candidates,
-            selection: selection
-        )
-        let reviewed = Dictionary(
-            candidates.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        let plan = RemovalPlanner.make(candidates: candidates, selection: selection)
 
         guard !plan.isEmpty,
               plan.count == selection.count,
-              plan.allSatisfy({
-                  let original = reviewed[$0.id]
-                  return original?.source != .uninstaller &&
-                      original?.source != nil &&
-                      $0.eligibility == .manual
-              }) else {
-            throw BanishError.unsafe(
-                "The removal selection is invalid."
-            )
+              plan.allSatisfy({ $0.source == .orphan && $0.eligibility == .manual }) else {
+            throw BanishError.unsafe("The removal selection is invalid.")
         }
 
-        let entry = HistoryEntry(
-            id: UUID(),
-            appName: title,
-            date: Date(),
-            items: plan.map { HistoryItem(candidate: $0) }
-        )
-
-        entries.insert(entry, at: 0)
-
-        do {
-            try save()
-        } catch {
-            entries.removeFirst()
-            throw error
-        }
+        try record(title, plan)
 
         for index in plan.indices {
-            let candidate = plan[index]
-
-            do {
-                try cleanup.validate(candidate)
-            } catch {
-                entries[0].items[index].outcome = .failed
-                entries[0].items[index].message =
-                    error.localizedDescription
-
-                try save()
-                continue
-            }
-
-            do {
-                let destination = try trashService.trash(candidate.url)
-
-                entries[0].items[index].trashed = destination
-
-                let resultingIdentity =
-                    try FileSafety.identity(destination)
-
-                guard resultingIdentity.sameObject(
-                    as: candidate.identity
-                ) else {
-                    throw BanishError.changed
-                }
-
-                entries[0].items[index].outcome = .moved
-                entries[0].items[index].message =
-                    "Moved to Trash."
-            } catch {
-                let original = try? FileSafety.identity(candidate.url)
-
-                if original == candidate.identity {
-                    entries[0].items[index].outcome = .failed
-                    entries[0].items[index].message =
-                        "macOS could not move this item to Trash."
-                } else {
-                    entries[0].items[index].outcome = .unresolved
-                    entries[0].items[index].message =
-                        "The move could not be verified. Inspect Trash manually."
-                }
-            }
-
-            // Do not begin another move if history persistence fails.
+            move(plan[index], index: index)
             try save()
         }
 
         return entries[0]
     }
 
-    public func putBack(
-        entryID: UUID,
-        itemID: UUID
-    ) throws {
-        guard !busy else {
-            throw BanishError.unavailable(
-                "Another operation is in progress."
+    private func move(_ candidate: Candidate, index: Int) {
+        func finish(_ outcome: ItemOutcome, _ message: String) {
+            entries[0].items[index].outcome = outcome
+            entries[0].items[index].message = message
+        }
+
+        do {
+            try policy.validate(candidate)
+        } catch {
+            return finish(.failed, error.localizedDescription)
+        }
+
+        let label = candidate.category == .launchAgents ? agentLabel(candidate.url) : nil
+        if let label { launchControl.unload(label: label) }
+
+        let destination: URL
+        do {
+            destination = try trashService.trash(candidate.url)
+        } catch {
+            if label != nil { launchControl.load(plist: candidate.url) }
+            return finish(
+                (try? FileSafety.identity(candidate.url)) == candidate.identity ? .failed : .unresolved,
+                "macOS refused to move this (\(error.localizedDescription)) If it needs an administrator or Full Disk Access, drag it to the Trash in Finder."
             )
         }
 
-        busy = true
+        entries[0].items[index].trashed = destination
+
+        // Without Full Disk Access the Trash may be unreadable; macOS already confirmed the move.
+        if let moved = try? FileSafety.identity(destination), !moved.sameObject(as: candidate.identity) {
+            return finish(.unresolved, "The move could not be verified. Look in the Trash.")
+        }
+
+        finish(.moved, "Moved to Trash.")
+    }
+
+    private func agentLabel(_ url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let label = plist["Label"] as? String,
+              !label.isEmpty, label.count <= 200,
+              !label.lowercased().hasPrefix("com.apple."),
+              label.allSatisfy({ $0.isLetter || $0.isNumber || "._-".contains($0) }) else {
+            return nil
+        }
+        return label
+    }
+
+    public func putBack(entryID: UUID, itemID: UUID) throws {
+        try begin()
         defer { busy = false }
 
-        try loadIfNeeded()
-
-        guard let entry = entries.firstIndex(where: {
-            $0.id == entryID
-        }),
-        let item = entries[entry].items.firstIndex(where: {
-            $0.id == itemID
-        }) else {
+        guard let entry = entries.firstIndex(where: { $0.id == entryID }),
+              let item = entries[entry].items.firstIndex(where: { $0.id == itemID }) else {
             throw BanishError.missing
         }
 
+        try restore(entry, item)
+    }
+
+    /// Puts back everything from one removal that still can be. Returns what could not.
+    public func putBackAll(entryID: UUID) throws -> [String] {
+        try begin()
+        defer { busy = false }
+
+        guard let entry = entries.firstIndex(where: { $0.id == entryID }) else {
+            throw BanishError.missing
+        }
+
+        var failures: [String] = []
+
+        // The app comes first in the record, so its agents load after it is back.
+        for item in entries[entry].items.indices where entries[entry].items[item].outcome == .moved {
+            do {
+                try restore(entry, item)
+            } catch {
+                failures.append("\(entries[entry].items[item].original.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+
+        return failures
+    }
+
+    private func restore(_ entry: Int, _ item: Int) throws {
         let record = entries[entry].items[item]
 
-        guard record.outcome == .moved,
-              let trashed = record.trashed else {
+        guard record.outcome == .moved, let trashed = record.trashed else {
             throw BanishError.missing
         }
 
         do {
-            let root: URL
-
-            if (record.source ?? .uninstaller) == .uninstaller {
-                root = try policy.authorizedRoot(
-                    for: record.original,
-                    category: record.category,
-                    bundleID: record.bundleID
-                )
-            } else {
-                root = try CleanupPolicy(policy: policy).authorizedRoot(
-                    for: record.original,
-                    category: record.category
-                )
-            }
+            let root = try policy.authorizedRoot(for: record.original, category: record.category)
 
             try FileSafety.verifyAncestors(of: record.original)
-            try FileSafety.verifyAncestors(of: trashed)
 
             let currentRoot = try FileSafety.identity(root)
 
-            guard currentRoot.sameObject(as: record.rootIdentity) else {
-                throw BanishError.unsafe(
-                    "The original parent folder has changed."
-                )
+            // A vendor folder under Applications is re-checked by path only.
+            guard record.category == .application || currentRoot.samePersisted(as: record.rootIdentity) else {
+                throw BanishError.unsafe("The original parent folder has changed.")
             }
-
-            let trashRoot = try FileManager.default.url(
-                for: .trashDirectory,
-                in: .userDomainMask,
-                appropriateFor: record.original
-                    .deletingLastPathComponent(),
-                create: false
-            )
 
             guard trashed.deletingLastPathComponent().path ==
-                    trashRoot.path else {
-                throw BanishError.unsafe(
-                    "The recorded item is not in the expected Trash."
+                    (try trashService.folder(for: record.original)).path else {
+                throw BanishError.unsafe("The recorded item is not in the expected Trash.")
+            }
+
+            let current: FileIdentity
+            do {
+                try FileSafety.verifyAncestors(of: trashed)
+                current = try FileSafety.identity(trashed)
+            } catch let error as POSIXError where error.code == .ENOENT {
+                throw BanishError.emptied
+            } catch let error as POSIXError where error.code == .EPERM || error.code == .EACCES {
+                throw BanishError.unavailable(
+                    "macOS will not let Banish read the Trash. Grant Full Disk Access, or use Put Back in Finder."
                 )
             }
 
-            let current = try FileSafety.identity(trashed)
-
-            guard current.sameObject(as: record.identity),
+            guard current.samePersisted(as: record.identity),
                   current.device == currentRoot.device else {
                 throw BanishError.missing
             }
@@ -515,61 +428,37 @@ public actor OperationCoordinator {
             try FileSafety.verifyVacant(record.original)
 
             entries[entry].items[item].outcome = .restoring
-            entries[entry].items[item].message =
-                "Restoration in progress."
-
             try save()
 
-            // Atomic no-overwrite rename on macOS.
-            let result = trashed.withUnsafeFileSystemRepresentation {
-                source in
-                record.original.withUnsafeFileSystemRepresentation {
-                    target in
-                    guard let source, let target else {
-                        return Int32(-1)
-                    }
-
-                    return renamex_np(
-                        source,
-                        target,
-                        UInt32(RENAME_EXCL)
-                    )
+            // Atomic, never overwrites; permissions and ownership travel with the item.
+            let result = trashed.withUnsafeFileSystemRepresentation { source in
+                record.original.withUnsafeFileSystemRepresentation { target in
+                    guard let source, let target else { return Int32(-1) }
+                    return renamex_np(source, target, UInt32(RENAME_EXCL))
                 }
             }
 
             guard result == 0 else {
-                if errno == EEXIST {
-                    throw BanishError.occupied
-                }
-
-                throw BanishError.unavailable(
-                    "macOS could not restore this item."
-                )
+                if errno == EEXIST { throw BanishError.occupied }
+                throw BanishError.unavailable("macOS could not restore this item: \(String(cString: strerror(errno))).")
             }
 
             entries[entry].items[item].outcome = .restored
-            entries[entry].items[item].message =
-                "Restored to the original location."
-
+            entries[entry].items[item].message = "Restored to the original location."
             try save()
+
+            if record.category == .launchAgents { launchControl.load(plist: record.original) }
         } catch {
-            if entries[entry].items[item].outcome == .restoring {
-                let source = try? FileSafety.identity(trashed)
-
-                if source?.sameObject(as: record.identity) == true {
-                    entries[entry].items[item].outcome = .moved
-                } else {
-                    entries[entry].items[item].outcome = .unresolved
-                }
-            }
-
             if entries[entry].items[item].outcome != .restored {
-                entries[entry].items[item].message =
-                    error.localizedDescription
-
+                // Still restorable later: the item has not left the Trash.
+                if case BanishError.emptied = error {
+                    entries[entry].items[item].outcome = .unresolved
+                } else {
+                    entries[entry].items[item].outcome = .moved
+                }
+                entries[entry].items[item].message = error.localizedDescription
                 try save()
             }
-
             throw error
         }
     }

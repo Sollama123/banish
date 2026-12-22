@@ -14,16 +14,16 @@ public enum Category: String, Codable, CaseIterable, Sendable {
 
     public var symbol: String {
         switch self {
-        case .application: return "app.fill"
-        case .cache: return "internaldrive.fill"
+        case .application: return "app"
+        case .cache: return "internaldrive"
         case .preferences: return "slider.horizontal.3"
-        case .logs: return "doc.text.fill"
-        case .support: return "folder.fill"
-        case .containers: return "shippingbox.fill"
-        case .groups: return "square.stack.3d.up.fill"
-        case .savedState: return "clock.fill"
+        case .logs: return "doc.text"
+        case .support: return "folder"
+        case .containers: return "shippingbox"
+        case .groups: return "square.stack.3d.up"
+        case .savedState: return "macwindow"
         case .web: return "globe"
-        case .launchAgents: return "bolt.fill"
+        case .launchAgents: return "bolt"
         }
     }
 }
@@ -63,6 +63,14 @@ public struct FileIdentity: Codable, Equatable, Sendable {
         birthNanos == other.birthNanos &&
         directory == other.directory
     }
+
+    /// For records read back after a restart: device numbers can change between boots.
+    public func samePersisted(as other: FileIdentity) -> Bool {
+        inode == other.inode &&
+        birthSeconds == other.birthSeconds &&
+        birthNanos == other.birthNanos &&
+        directory == other.directory
+    }
 }
 
 public struct InstalledApp: Identifiable, Sendable {
@@ -72,10 +80,12 @@ public struct InstalledApp: Identifiable, Sendable {
     public let bundleID: String
     public let version: String
     public let url: URL
-    public let bytes: Int64?
+    public var bytes: Int64?
     public let protected: Bool
     public let identity: FileIdentity
     public let helperIDs: Set<String>
+    public let names: Set<String>
+    public let lastUsed: Date?
 }
 
 public struct Candidate: Identifiable, Sendable {
@@ -127,13 +137,13 @@ public struct Candidate: Identifiable, Sendable {
 public struct ScanResult: Sendable {
     public let candidates: [Candidate]
     public let warnings: [String]
+    /// Things to know that Banish does not move itself.
+    public let notes: [String]
 
-    public init(
-        candidates: [Candidate],
-        warnings: [String]
-    ) {
+    public init(candidates: [Candidate], warnings: [String], notes: [String] = []) {
         self.candidates = candidates
         self.warnings = warnings
+        self.notes = notes
     }
 }
 
@@ -203,6 +213,7 @@ public enum BanishError: LocalizedError {
     case changed
     case occupied
     case missing
+    case emptied
     case unavailable(String)
 
     public var errorDescription: String? {
@@ -212,9 +223,11 @@ public enum BanishError: LocalizedError {
         case .changed:
             return "This item changed after scanning. Scan again."
         case .occupied:
-            return "The original location is occupied. Nothing was overwritten."
+            return "Something is already at the original location. Move it aside, then try again. Nothing was overwritten."
         case .missing:
-            return "The recorded Trash item is missing or has changed."
+            return "The item in the Trash is not the one Banish moved, so it was left alone."
+        case .emptied:
+            return "This item is no longer in the Trash (was the Trash emptied?), so it can't be put back."
         case .unavailable(let reason):
             return reason
         }
