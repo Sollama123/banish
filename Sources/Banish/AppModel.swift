@@ -127,7 +127,8 @@ final class AppModel: ObservableObject {
                     return app
                 }
                 inventoryWarnings = result.warnings
-                if selectedPath != nil, selectedApp == nil { selectedPath = nil }
+                // Rescan the open app too, so "changed since the scan" has a way out.
+                if selectedApp == nil { selectedPath = nil } else { inspect() }
                 measureSizes()
             } catch {
                 message = error.localizedDescription
@@ -207,6 +208,10 @@ final class AppModel: ObservableObject {
     // MARK: - Remove
 
     func requestRemoval() {
+        // In a text field, ⌘⌫ is the text's own shortcut.
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+            return editor.deleteToBeginningOfLine(nil)
+        }
         guard !busy else { return }
         if tab == .leftovers {
             if !leftoverPlan.isEmpty { confirming = true }
@@ -319,6 +324,11 @@ final class AppModel: ObservableObject {
 
     /// ⌘Z: put back the most recent removal that still has items in the Trash.
     func undoLast() {
+        // While typing, ⌘Z undoes text, never a removal.
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+            editor.undoManager?.undo()
+            return
+        }
         if let entry = history.first(where: { $0.movedCount > 0 }) { putBack(entry.id) }
     }
 

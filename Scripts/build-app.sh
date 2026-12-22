@@ -15,6 +15,7 @@ swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
 
 BIN="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 APP="dist/Banish.app"
+if [ -n "${ARCHS:-}" ]; then lipo "$BIN/Banish" -verify_arch $ARCHS; fi
 
 mkdir -p "$APP/Contents/MacOS"
 mkdir -p "$APP/Contents/Resources"

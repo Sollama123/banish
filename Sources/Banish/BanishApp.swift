@@ -32,7 +32,6 @@ struct BanishApp: App {
             CommandGroup(replacing: .undoRedo) {
                 Button("Put Back Last Removal") { model.undoLast() }
                     .keyboardShortcut("z", modifiers: .command)
-                    .disabled(model.busy || !model.history.contains { $0.movedCount > 0 })
             }
             CommandMenu("Go") {
                 ForEach(Array(Tab.allCases.enumerated()), id: \.element) { index, tab in
@@ -40,7 +39,10 @@ struct BanishApp: App {
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
                 Divider()
-                Button("Refresh") { model.refresh() }
+                Button("Refresh") {
+                    model.refresh()
+                    if model.tab == .leftovers { model.loadLeftovers() }
+                }
                     .keyboardShortcut("r", modifiers: .command)
                 Button("Move to Trash…") { model.requestRemoval() }
                     .keyboardShortcut(.delete, modifiers: .command)

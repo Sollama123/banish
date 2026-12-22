@@ -4,7 +4,8 @@
 
 ### Changed
 - Three sections: Apps, Leftovers, History. The Storage explorer and Junk Cleanup are gone: they
-  were not about uninstalling and made the app hard to follow.
+  were not about uninstalling and made the app hard to follow. Files a 0.1 development build moved
+  with the Storage explorer stay listed, but must be put back from the Trash in Finder.
 - The app list appears at once; sizes fill in afterwards. Sort by size, longest unused or name.
 - Open an app with ⌘O or drop it on the window. After removal, Put Back is right there (⌘Z).
 - Every file shows a certainty label and a reason. Only certain ones are ticked.

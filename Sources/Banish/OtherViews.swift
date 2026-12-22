@@ -34,11 +34,11 @@ struct LeftoversView: View {
                 }
                 .listStyle(.inset)
                 RemoveBar(plan: model.leftoverPlan)
-            } else {
+            } else if let result = model.leftovers {
                 EmptyState(
                     symbol: "checkmark.circle",
                     title: "No leftovers found",
-                    text: "Every identifiable file in your Library belongs to an app that is still here."
+                    text: (["No caches, logs, preferences or saved state from a missing app were found."] + result.warnings).joined(separator: " ")
                 ) {}
             }
         }
