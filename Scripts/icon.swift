@@ -51,65 +51,26 @@ func generateIcon(pixels: Int, filename: String) throws {
         yRadius: s * 0.19
     )
 
-    let gradient = NSGradient(
-        starting: NSColor(
-            calibratedRed: 0.66,
-            green: 0.48,
-            blue: 1,
-            alpha: 1
-        ),
-        ending: NSColor(
-            calibratedRed: 0.32,
-            green: 0.12,
-            blue: 0.82,
-            alpha: 1
-        )
-    )
+    NSColor(calibratedRed: 0.13, green: 0.15, blue: 0.18, alpha: 1).setFill()
+    shape.fill()
 
-    gradient?.draw(in: shape, angle: -60)
+    // An arrow that goes round and comes back: removed, and can be put back.
+    let centre = NSPoint(x: s * 0.5, y: s * 0.47)
+    let radius = s * 0.21
+    let arc = NSBezierPath()
+    arc.appendArc(withCenter: centre, radius: radius, startAngle: 90, endAngle: 180, clockwise: true)
+    arc.lineWidth = s * 0.075
+    arc.lineCapStyle = .round
+    NSColor(calibratedRed: 1, green: 0.55, blue: 0.26, alpha: 1).set()
+    arc.stroke()
 
-    NSColor.white.withAlphaComponent(0.24).setStroke()
-    shape.lineWidth = max(1, s * 0.008)
-    shape.stroke()
-
-    func sparkle(x: CGFloat, y: CGFloat, radius: CGFloat) {
-        let path = NSBezierPath()
-        let r = radius
-
-        path.move(to: NSPoint(x: x, y: y + r))
-
-        path.curve(
-            to: NSPoint(x: x + r, y: y),
-            controlPoint1: NSPoint(x: x + r * 0.12, y: y + r * 0.25),
-            controlPoint2: NSPoint(x: x + r * 0.25, y: y + r * 0.12)
-        )
-
-        path.curve(
-            to: NSPoint(x: x, y: y - r),
-            controlPoint1: NSPoint(x: x + r * 0.25, y: y - r * 0.12),
-            controlPoint2: NSPoint(x: x + r * 0.12, y: y - r * 0.25)
-        )
-
-        path.curve(
-            to: NSPoint(x: x - r, y: y),
-            controlPoint1: NSPoint(x: x - r * 0.12, y: y - r * 0.25),
-            controlPoint2: NSPoint(x: x - r * 0.25, y: y - r * 0.12)
-        )
-
-        path.curve(
-            to: NSPoint(x: x, y: y + r),
-            controlPoint1: NSPoint(x: x - r * 0.25, y: y + r * 0.12),
-            controlPoint2: NSPoint(x: x - r * 0.12, y: y + r * 0.25)
-        )
-
-        path.close()
-        NSColor.white.setFill()
-        path.fill()
-    }
-
-    sparkle(x: s * 0.46, y: s * 0.45, radius: s * 0.25)
-    sparkle(x: s * 0.68, y: s * 0.69, radius: s * 0.102)
-    sparkle(x: s * 0.29, y: s * 0.70, radius: s * 0.052)
+    let head = NSBezierPath()
+    let top = centre.y + radius
+    head.move(to: NSPoint(x: centre.x - s * 0.15, y: top))
+    head.line(to: NSPoint(x: centre.x + s * 0.01, y: top + s * 0.11))
+    head.line(to: NSPoint(x: centre.x + s * 0.01, y: top - s * 0.11))
+    head.close()
+    head.fill()
 
     NSGraphicsContext.restoreGraphicsState()
 

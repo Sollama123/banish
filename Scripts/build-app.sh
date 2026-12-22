@@ -7,9 +7,13 @@ echo "Running safety tests..."
 swift test
 
 echo "Building Banish..."
-swift build -c release
+# ARCHS="arm64 x86_64" makes a universal binary (needs full Xcode).
+ARCH_FLAGS=()
+for arch in ${ARCHS:-}; do ARCH_FLAGS+=(--arch "$arch"); done
 
-BIN="$(swift build -c release --show-bin-path)"
+swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+
+BIN="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 APP="dist/Banish.app"
 
 mkdir -p "$APP/Contents/MacOS"
@@ -18,6 +22,11 @@ mkdir -p ".build/Banish.iconset"
 
 cp "$BIN/Banish" "$APP/Contents/MacOS/Banish"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+
+# VERSION=0.2.0 overrides the number in Info.plist (the release workflow sets it from the tag).
+if [ -n "${VERSION:-}" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+fi
 
 echo "Generating app icon..."
 swift Scripts/icon.swift ".build/Banish.iconset"
@@ -36,8 +45,4 @@ codesign \
 codesign --verify --strict --verbose=2 "$APP"
 
 echo ""
-echo "Banish development bundle:"
-echo "$(pwd)/$APP"
-echo ""
-echo "Open it with:"
-echo "open dist/Banish.app"
+echo "Built $(pwd)/$APP (ad-hoc signed, not notarized)."
