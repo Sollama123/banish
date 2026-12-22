@@ -110,7 +110,7 @@ are snake oil.
 
 ## 5. Proposed product
 
-- **Name**: Banish (`Sollama123/banish`).
+- **Name**: Banish (`macforgehq/banish`).
 - **One-liner**: *The Mac uninstaller that shows you everything, moves it to the Trash, and lets
   you put it back.*
 - **Positioning**: free · open source (MIT) · native SwiftUI · macOS 27 ready · zero telemetry ·

@@ -35,7 +35,7 @@ The pictures are drawn offscreen from made-up apps.
 
 ## Install
 
-Download `Banish-<version>.zip` from [Releases](https://github.com/Sollama123/banish/releases),
+Download `Banish-<version>.zip` from [Releases](https://github.com/macforgehq/banish/releases),
 if one is published, unzip it and move Banish to Applications. It is ad-hoc signed and **not
 notarized**, so on first launch macOS will refuse; open System Settings › Privacy & Security and
 choose **Open Anyway**. Compare the download with the `.sha256` file next to it.
